@@ -61,9 +61,10 @@ Used inside the inner workflow and accessed from outer workflow by the `Subworkf
 
 ## Node: Subworkflow Modifier Source
 
-The `Subworkflow Modifier Source` node is used in combination with the `Subworkflow Modifier` node. 
-It allows for accessing the modified value from the `Subworkflow Modifier` node within the inner workflow.
-This is a separate node to avoid circular reference problems that would arise if the modified value was passed directly from the `Subworkflow Modifier` node back into the inner workflow.
+The `Subworkflow Modifier Source` node is used in combination with the `Subworkflow Modifier` node.
+Use the native dropdown at the top of the node to select the loaded `Subworkflow` or `Subworkflow (from URL)` whose modifier values should be exposed. The selector is a widget only and has no input socket. The source shares that target node's parsed workflow data and execution settings instead of loading a second independent copy.
+This remains a separate outer node to avoid the graph cycle that would arise if the modified value were passed directly from the target `Subworkflow` output back into its input.
+The older `Subworkflow Modifier Source (from URL)` node remains available only for compatibility with saved workflows; new workflows should select a URL-backed target from the regular modifier source.
 See Features section below for an example of how to use these nodes together.
 
 ----------------
@@ -113,8 +114,8 @@ Highlights of the current features of this extension. See the example workflows 
 
 ## Modifier Nodes ![New](https://img.shields.io/badge/NEW-green)
 
-If you want to expose an output from the inner workflow, modify it (for example, add loras to a model), and then pass it back into the inner workflow, you can use the `Subworkflow Modifier` node in combination with `Subworkflow Modifier Source` nodes. 
-The modifier node takes an input value, passes it through to its output, and also makes it available as a source for modifier sources. The modifier sources can be used in the inner workflow to access the modified value without creating circular reference problems.
+If you want to expose an output from the inner workflow, modify it (for example, add loras to a model), and then pass it back into the inner workflow, you can use the `Subworkflow Modifier` node in combination with `Subworkflow Modifier Source` nodes.
+The modifier node takes an input value, passes it through to its output, and also makes it available as a source for modifier sources. On the outer modifier source, select the corresponding loaded `Subworkflow` node. The reference does not add a graph connection, so the source can expose the pre-modifier value without creating a dependency cycle.
 
 ![Example workflow using Modifier Nodes](./assets/readme_modifier.png)
 
@@ -182,6 +183,7 @@ ComfyUI workflow JSON appears in a few different shapes depending on how it was 
 
 ### Version History
 
+- v1.3.0 - `Subworkflow Modifier Source` now selects a loaded file- or URL-backed `Subworkflow` through a native dropdown, shares its parsed workflow data per execution, and prunes unrelated sampler/output branches to prevent duplicate renders. The URL-specific source remains as deprecated compatibility support.
 - v1.2.3 - (re)loading an inner workflow with links updates no longer disconnects all input links; they are now preserved when possible.
 - v1.2.2 - Fixed a bug where inner node validation exception were raised due to removal of initial static output slots. 
 - v1.2.1 - Removed the maximum number of inputs and outputs on the `Subworkflow` node (was previously set to 8).

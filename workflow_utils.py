@@ -946,7 +946,7 @@ def build_modifier_source_expansion(data: dict, outer_inputs: dict):
         item for item in info["raw_outputs"]
         if item["node_id"] in {modifier["output_node_id"] for modifier in info["modifiers"]}
     ]
-    return build_expansion(
+    output_refs, graph = build_expansion(
         data,
         outer_inputs,
         runtime_inputs_info=[],
@@ -954,6 +954,49 @@ def build_modifier_source_expansion(data: dict, outer_inputs: dict):
         boundary_inputs_info=info["raw_inputs"],
         boundary_outputs_info=info["raw_outputs"],
     )
+    _prune_graph_to_output_refs(graph, output_refs)
+    return output_refs, graph
+
+
+def _iter_graph_link_node_ids(value):
+    """Yield internal graph node IDs referenced by a possibly nested input value."""
+    if _is_graph_link(value):
+        yield value[0]
+        return
+    if isinstance(value, dict):
+        values = value.values()
+    elif isinstance(value, (list, tuple)):
+        values = value
+    else:
+        return
+    for item in values:
+        yield from _iter_graph_link_node_ids(item)
+
+
+def _prune_graph_to_output_refs(graph: GraphBuilder, output_refs: list):
+    """Keep only nodes required to produce the selected expansion outputs."""
+    required: set[str] = set()
+    pending = list(_iter_graph_link_node_ids(output_refs))
+
+    while pending:
+        node_id = pending.pop()
+        if node_id in required:
+            continue
+        node = graph.nodes.get(node_id)
+        if node is None:
+            continue
+        required.add(node_id)
+        for value in node.inputs.values():
+            pending.extend(_iter_graph_link_node_ids(value))
+
+    removed = set(graph.nodes) - required
+    for node_id in removed:
+        del graph.nodes[node_id]
+    if removed:
+        log.debug(
+            "[Subworkflow] pruned %d unrelated node(s) from modifier source expansion",
+            len(removed),
+        )
 
 
 def _is_graph_link(value) -> bool:

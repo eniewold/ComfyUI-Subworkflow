@@ -1,9 +1,9 @@
 /**
  * Frontend extension for the Subworkflow nodes.
  *
- * When the source widget changes, this extension queries the backend for the
- * inner workflow's Subworkflow Input / Subworkflow Output info and dynamically
- * updates the node's input and output slots.
+ * When a workflow source changes, this extension queries the backend for its
+ * boundary information and dynamically updates the node's slots. Modifier Source
+ * nodes mirror that information from a selected Subworkflow node on the canvas.
  *
  * Input slots are named swf_in_0, swf_in_1, ... (matching the Python backend).
  * Output slots are named out_0, out_1, ...      (matching RETURN_NAMES).
@@ -38,12 +38,11 @@ const NODE_CONFIGS = {
     },
     SWF_SubworkflowModifierSource: {
         kind: "modifier_source",
-        widgetName: "workflow",
-        refreshWidgetNames: ["workflow"],
-        describe: "workflow",
-        infoPath(value) {
-            return `/subworkflow/info?source=file&workflow=${encodeURIComponent(value)}`;
-        },
+        widgetName: "target_subworkflow",
+        refreshWidgetNames: ["target_subworkflow"],
+        describe: "Subworkflow node",
+        staticWidgetCount: 1,
+        targetNodeReference: true,
     },
     SWF_SubworkflowModifierSourceFromURL: {
         kind: "modifier_source",
@@ -68,6 +67,70 @@ const debugLog = (...args) => {
 const debugWarn = (...args) => {
     if (DEBUG) console.warn(LOG, ...args);
 };
+
+
+const TARGET_SEPARATOR = " | ";
+const TARGET_NODE_TYPES = new Set(["SWF_Subworkflow", "SWF_SubworkflowFromURL"]);
+
+function targetIdFromValue(value) {
+    return String(value || "").split(TARGET_SEPARATOR, 1)[0].trim();
+}
+
+function targetNodes() {
+    return (app.graph?._nodes || []).filter(node => TARGET_NODE_TYPES.has(node?.comfyClass));
+}
+
+function targetSourceValue(node) {
+    const config = NODE_CONFIGS[node?.comfyClass];
+    return node?.widgets?.find(widget => widget.name === config?.widgetName)?.value || "";
+}
+
+function targetReferenceLabel(node) {
+    const title = node?.title || node?.type || node?.comfyClass || "Subworkflow";
+    const source = targetSourceValue(node);
+    return [String(node?.id ?? ""), title, source].filter(Boolean).join(TARGET_SEPARATOR);
+}
+
+function findTargetNode(value) {
+    const targetId = targetIdFromValue(value);
+    return targetNodes().find(node => String(node.id) === targetId) || null;
+}
+
+function normalizeTargetReference(value) {
+    const directTarget = findTargetNode(value);
+    if (directTarget) return targetReferenceLabel(directTarget);
+
+    // Migrate legacy Modifier Source nodes that stored a file name directly.
+    const legacyValue = String(value || "");
+    if (!legacyValue || legacyValue.includes(TARGET_SEPARATOR)) return legacyValue;
+    const matches = targetNodes().filter(node => String(targetSourceValue(node)) === legacyValue);
+    return matches.length === 1 ? targetReferenceLabel(matches[0]) : legacyValue;
+}
+
+function configureTargetSelector(node) {
+    const widget = node?.widgets?.find(item => item.name === "target_subworkflow");
+    if (!widget) return null;
+
+
+    widget.label = "Subworkflow node";
+    widget.options = {
+        ...(widget.options || {}),
+        values: () => ["", ...targetNodes().map(targetReferenceLabel)],
+    };
+    widget.value = normalizeTargetReference(widget.value);
+    return widget;
+}
+
+function refreshReferencedModifierSources(targetNode, info) {
+    if (!targetNode || !info) return;
+    for (const sourceNode of (app.graph?._nodes || [])) {
+        if (sourceNode?.comfyClass !== "SWF_SubworkflowModifierSource") continue;
+        const widget = configureTargetSelector(sourceNode);
+        if (!widget || targetIdFromValue(widget.value) !== String(targetNode.id)) continue;
+        widget.value = targetReferenceLabel(targetNode);
+        applyWorkflowInfo(sourceNode, info, NODE_CONFIGS.SWF_SubworkflowModifierSource);
+    }
+}
 
 debugLog("extension module loaded", {
     configuredNodeTypes: Object.keys(NODE_CONFIGS),
@@ -173,6 +236,39 @@ async function fetchWorkflowInfo(config, value, node) {
         clearWorkflowError();
         return null;
     }
+    if (config.targetNodeReference) {
+        const widget = configureTargetSelector(node);
+        const target = findTargetNode(widget?.value || value);
+        if (!target) {
+            showWorkflowError(
+                config,
+                value,
+                "The selected Subworkflow node is missing. Select a loaded Subworkflow node from the dropdown.",
+            );
+            return null;
+        }
+
+        const targetConfig = NODE_CONFIGS[target.comfyClass];
+        const sourceValue = targetSourceValue(target);
+        if (!targetConfig || !sourceValue) {
+            showWorkflowError(
+                config,
+                value,
+                "The selected Subworkflow node has no workflow source configured.",
+            );
+            return null;
+        }
+
+        const info = target.__swfWorkflowInfo
+            || await fetchWorkflowInfo(targetConfig, sourceValue, target);
+        if (info) {
+            clearWorkflowError();
+            target.__swfWorkflowInfo = info;
+            if (widget) widget.value = targetReferenceLabel(target);
+        }
+        return info;
+    }
+
     const path = config.infoPath(value, node);
     debugLog(`fetchWorkflowInfo: fetching info for ${config.describe}`, {
         value,
@@ -483,6 +579,9 @@ function applyWorkflowInfo(node, info, config) {
     }
     setNodeSizeAtLeast(node, node.computeSize());
     app.graph.setDirtyCanvas(true, true);
+    if (TARGET_NODE_TYPES.has(node?.comfyClass)) {
+        refreshReferencedModifierSources(node, info);
+    }
 }
 
 function applyWorkflowInfoOnLoad(node, info, savedInputCount, savedSize, config, pendingOverrideValues) {
@@ -565,6 +664,9 @@ function applyWorkflowInfoOnLoad(node, info, savedInputCount, savedSize, config,
         setNodeSizeAtLeast(node, node.computeSize());
     }
     app.graph.setDirtyCanvas(true, true);
+    if (TARGET_NODE_TYPES.has(node?.comfyClass)) {
+        refreshReferencedModifierSources(node, info);
+    }
 }
 
 app.registerExtension({
@@ -644,6 +746,7 @@ app.registerExtension({
             }
 
             if (origOnConfigure) origOnConfigure.call(this, serializedNode);
+            if (config.targetNodeReference) configureTargetSelector(this);
             debugLog("onConfigure: after original handler", {
                 nodeType: nodeData.name,
                 nodeId: this.id,
@@ -714,6 +817,7 @@ app.registerExtension({
         const origOnAdded = nodeType.prototype.onAdded;
         nodeType.prototype.onAdded = function () {
             if (origOnAdded) origOnAdded.call(this);
+            if (config.targetNodeReference) configureTargetSelector(this);
             const widget = this.widgets?.find(w => w.name === config.widgetName);
             const val = widget?.value;
             debugLog(`onAdded: node placed on canvas, ${config.widgetName} =`, val, {
