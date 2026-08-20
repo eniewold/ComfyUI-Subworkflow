@@ -362,6 +362,10 @@ MigrationBackup/
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
 /.claude
+/.codex
 
 # Others
 /.ruff_cache
+
+# env
+.env
